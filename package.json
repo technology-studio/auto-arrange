@@ -1,0 +1,20 @@
+{
+  "name": "auto-arrange",
+  "module": "index.ts",
+  "type": "module",
+  "private": true,
+  "devDependencies": {
+    "@types/bun": "latest"
+  },
+  "peerDependencies": {
+    "typescript": "^5"
+  },
+  "scripts": {
+    "save": "bun run src/index.ts save",
+    "restore": "bun run src/index.ts restore"
+  },
+  "dependencies": {
+    "@types/yargs": "^17.0.35",
+    "yargs": "^18.0.0"
+  }
+}
