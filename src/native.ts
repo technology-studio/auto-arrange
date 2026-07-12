@@ -12,7 +12,8 @@ export interface WindowInfo {
   position: [number, number];
   size: [number, number];
   desktopIndex: number;   // 1-based user-visible Mission Control desktop number
-  fingerprint?: string;   // app-specific stable signature (e.g. Chrome URL)
+  fingerprint?: string;   // legacy single signature; first entry of fingerprints
+  fingerprints?: string[]; // app-specific stable signatures (e.g. Chrome URLs), best first
   isAllSpaces: boolean;
 }
 

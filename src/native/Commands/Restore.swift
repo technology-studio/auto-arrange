@@ -25,7 +25,7 @@ struct LayoutEntry {
     let savedSize: [Int]
     let isAllSpaces: Bool
     let savedWid: Int
-    let fingerprint: String?
+    let fingerprints: [String]
 }
 
 struct RestoreContext {
@@ -35,7 +35,7 @@ struct RestoreContext {
     let startingDesktopIdx: Int
     let widToApp: [Int: String]
     let activeMatchers: [AppMatcher]
-    let fingerprintsByApp: [String: [Int: String]]
+    let fingerprintsByApp: [String: [Int: [String]]]
 }
 
 struct Match {
@@ -83,10 +83,10 @@ func parseRestoreInput() -> RestoreContext? {
     let widToApp = enumerateCGOwners()
     let presentApps = Set(widToApp.values)
     let activeMatchers = AppMatcherRegistry.matchers.values.filter { presentApps.contains($0.appName) }
-    var fingerprintsByApp: [String: [Int: String]] = [:]
+    var fingerprintsByApp: [String: [Int: [String]]] = [:]
     for m in activeMatchers {
         fingerprintsByApp[m.appName] = m.computeFingerprints()
-        log("[restore] \(m.appName): \(fingerprintsByApp[m.appName]?.count ?? 0) fingerprint(s) precomputed")
+        log("[restore] \(m.appName): fingerprints precomputed for \(fingerprintsByApp[m.appName]?.count ?? 0) window(s)")
     }
 
     return RestoreContext(
@@ -122,7 +122,11 @@ func parseLayoutEntries(_ raw: [[String: Any]]) -> [LayoutEntry] {
             savedSize: w["size"] as? [Int] ?? [0, 0],
             isAllSpaces: w["isAllSpaces"] as? Bool ?? false,
             savedWid: w["windowId"] as? Int ?? 0,
-            fingerprint: w["fingerprint"] as? String
+            // Layouts saved before multi-candidate fingerprints carry only
+            // the single legacy `fingerprint` string.
+            fingerprints: (w["fingerprints"] as? [String])
+                ?? (w["fingerprint"] as? String).map { [$0] }
+                ?? []
         )
     }
 }
@@ -191,50 +195,37 @@ func matchByFingerprint(
     for matcher in ctx.activeMatchers {
         let widsOfApp = axHere.keys.filter { ctx.widToApp[$0] == matcher.appName }
         if widsOfApp.isEmpty { continue }
-        let widToFp = resolveFingerprintsByRaising(matcher: matcher, wids: Array(widsOfApp), ctx: ctx)
-        applyFingerprintMatches(matcher: matcher, widToFp: widToFp, ctx: ctx, matched: &matched)
+        let widToFps = resolveFingerprintsByRaising(
+            matcher: matcher,
+            wids: Array(widsOfApp),
+            fingerprints: ctx.fingerprintsByApp[matcher.appName] ?? [:]
+        )
+        applyFingerprintMatches(matcher: matcher, widToFps: widToFps, ctx: ctx, matched: &matched)
     }
 }
 
-/// For each AX-visible window of this matcher's app on the current
-/// desktop, AX-raise it and ask `frontWindowASId()` — the window we just
-/// raised becomes front, so its AS-id resolves to a fingerprint. This
-/// lets us pair every window's wid to its fingerprint, not just the
-/// natural front (which only resolves one window per desktop).
-func resolveFingerprintsByRaising(
-    matcher: AppMatcher,
-    wids: [Int],
-    ctx: RestoreContext
-) -> [Int: String] {
-    var out: [Int: String] = [:]
-    let fingerprints = ctx.fingerprintsByApp[matcher.appName] ?? [:]
-    for wid in wids {
-        guard let ax = findAXWindow(forWid: wid) else { continue }
-        AXUIElementPerformAction(ax, kAXRaiseAction as CFString)
-        Thread.sleep(forTimeInterval: 0.12)
-        let frontId = matcher.frontWindowASId()
-        guard frontId > 0, let fp = fingerprints[frontId], !fp.isEmpty else { continue }
-        out[wid] = fp
-    }
-    return out
-}
-
+/// Membership matching: an entry matches a window when any of its saved
+/// fingerprints appears among the window's current candidates. Robust
+/// against selection shift — the saved tab only has to still be open and
+/// unique, not be the picker's first choice again. Save-time uniqueness
+/// keeps two entries' saved lists disjoint, so first-hit-wins is safe.
 func applyFingerprintMatches(
     matcher: AppMatcher,
-    widToFp: [Int: String],
+    widToFps: [Int: [String]],
     ctx: RestoreContext,
     matched: inout [Int: Match]
 ) {
     var usedWids = Set(matched.values.map { $0.currentWid })
-    for (wid, fp) in widToFp {
+    for (wid, fps) in widToFps {
         if usedWids.contains(wid) { continue }
+        let current = Set(fps)
         for (i, entry) in ctx.entries.enumerated() where matched[i] == nil {
-            if entry.app == matcher.appName && entry.fingerprint == fp {
-                matched[i] = Match(currentWid: wid, kind: "fingerprint")
-                usedWids.insert(wid)
-                log("[match] \(entry.app) wid \(entry.savedWid)→\(wid) by fingerprint \"\(fp.prefix(50))\"")
-                break
-            }
+            guard entry.app == matcher.appName,
+                  let hit = entry.fingerprints.first(where: { current.contains($0) }) else { continue }
+            matched[i] = Match(currentWid: wid, kind: "fingerprint")
+            usedWids.insert(wid)
+            log("[match] \(entry.app) wid \(entry.savedWid)→\(wid) by fingerprint \"\(hit.prefix(50))\"")
+            break
         }
     }
 }

@@ -13,10 +13,9 @@ export interface RestoreOptions {
 interface MatchDetail {
   app: string;
   title: string;
-  matchedBy: "wid" | "title" | "url" | "none";
+  matchedBy: "wid" | "title" | "fingerprint" | "none";
   desktop?: number;
   newWid?: number;
-  url?: string;
   missingReason?: "app-not-running" | "window-closed" | "no-match";
 }
 
@@ -126,8 +125,8 @@ export async function restore(opts: RestoreOptions = {}): Promise<void> {
           ? c.gray("[wid]")
           : d.matchedBy === "title"
           ? c.gray("[title]")
-          : d.matchedBy === "url"
-          ? c.cyan("[url]")
+          : d.matchedBy === "fingerprint"
+          ? c.cyan("[fingerprint]")
           : "";
       const desktop = d.desktop ? c.dim(`→ Desktop ${d.desktop}`) : "";
       console.log(

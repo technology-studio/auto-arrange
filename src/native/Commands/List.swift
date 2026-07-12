@@ -8,11 +8,16 @@ struct CGWindowInfo {
     let isAllSpaces: Bool
 }
 
+/// Cap on stored fingerprint candidates per window — enough to survive the
+/// primary tab closing without bloating layout.json with long URLs.
+let maxSavedFingerprints = 3
+
 /// Save command: enumerate windows across all desktops and emit JSON.
 /// Uses a mapping pass — visits each desktop via Ctrl+N, captures AX positions,
-/// and asks every registered AppMatcher for the front-window-id on that
-/// desktop. Pairs fingerprint → CG-wid via spatial coincidence (no AS↔CG
-/// order-pairing, which is unreliable across spaces).
+/// and raises each matcher-app window in turn to pair its AS-id (and thus its
+/// fingerprint candidates) to the AX-visible wid (no AS↔CG order-pairing,
+/// which is unreliable across spaces). Desktops holding several windows of
+/// the same app get every window fingerprinted.
 func listWindows(appFilter: [String]) {
     let (_, currentSpaceId, allSpaceIds) = getSpacesInfo()
     let displays = getDisplays()
@@ -28,15 +33,15 @@ func listWindows(appFilter: [String]) {
     // Pre-compute fingerprints for every app present that has a registered matcher.
     let presentApps = Set(cgWindows.map { $0.app })
     let activeMatchers: [AppMatcher] = AppMatcherRegistry.matchers.values.filter { presentApps.contains($0.appName) }
-    var fingerprintsByApp: [String: [Int: String]] = [:]
+    var fingerprintsByApp: [String: [Int: [String]]] = [:]
     for matcher in activeMatchers {
         fingerprintsByApp[matcher.appName] = matcher.computeFingerprints()
-        log("[list] \(matcher.appName): pre-computed \(fingerprintsByApp[matcher.appName]?.count ?? 0) fingerprint(s)")
+        log("[list] \(matcher.appName): pre-computed fingerprints for \(fingerprintsByApp[matcher.appName]?.count ?? 0) window(s)")
     }
 
     // Mapping pass via Ctrl+N.
     var allAXPositions: [Int: (position: [Int], size: [Int], title: String)] = [:]
-    var fingerprintByWid: [Int: String] = [:]
+    var fingerprintByWid: [Int: [String]] = [:]
 
     let desktopsNeeded = Set(spacesNeeded.compactMap { spaceIdToIndex[$0] })
     let currentDesktopIndex = spaceIdToIndex[currentSpaceId] ?? 1
@@ -53,16 +58,14 @@ func listWindows(appFilter: [String]) {
             }
             if widsHere.isEmpty { continue }
 
-            let frontId = matcher.frontWindowASId()
-            guard frontId > 0,
-                  let fp = fingerprintsByApp[matcher.appName]?[frontId],
-                  !fp.isEmpty else { continue }
-
-            if widsHere.count == 1 {
-                fingerprintByWid[widsHere.first!] = fp
-                log("[list] Desktop \(desktopIdx): \(matcher.appName) wid=\(widsHere.first!) ↔ \(fp)")
-            } else {
-                log("[list] Desktop \(desktopIdx): \(widsHere.count) \(matcher.appName) windows here; only front identified, others unfingerprinted")
+            let resolved = resolveFingerprintsByRaising(
+                matcher: matcher,
+                wids: Array(widsHere),
+                fingerprints: fingerprintsByApp[matcher.appName] ?? [:]
+            )
+            for (wid, fps) in resolved {
+                fingerprintByWid[wid] = fps
+                log("[list] Desktop \(desktopIdx): \(matcher.appName) wid=\(wid) ↔ \(fps[0]) (+\(fps.count - 1) more)")
             }
         }
     }
@@ -92,8 +95,11 @@ func listWindows(appFilter: [String]) {
             "desktopIndex": desktopIndex,
             "isAllSpaces": cg.isAllSpaces
         ]
-        if let fp = fingerprintByWid[cg.windowId] {
-            entry["fingerprint"] = fp
+        if let fps = fingerprintByWid[cg.windowId], !fps.isEmpty {
+            // Legacy single-fingerprint field kept so older builds can read
+            // new layouts; `fingerprints` is what current restore matches on.
+            entry["fingerprint"] = fps[0]
+            entry["fingerprints"] = Array(fps.prefix(maxSavedFingerprints))
         }
         windows.append(entry)
     }

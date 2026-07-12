@@ -2,13 +2,16 @@ import ApplicationServices
 import Cocoa
 import Foundation
 
-/// Chrome-specific matcher. Fingerprint is the first non-blacklisted tab URL
-/// that's unique to a window among currently open Chrome windows.
+/// Chrome-specific matcher. Fingerprint candidates are the tab URLs unique to
+/// a window among currently open Chrome windows, in tab-strip order — leftmost
+/// tabs tend to be the longest-lived, so they make the most stable identities.
+/// Blacklisted (new-tab/blank) URLs are used only when a window has no other
+/// unique tab.
 struct ChromeMatcher: AppMatcher {
     let appName = "Google Chrome"
     let bundleId = "com.google.Chrome"
 
-    func computeFingerprints() -> [Int: String] {
+    func computeFingerprints() -> [Int: [String]] {
         let script = """
         try {
           const chrome = Application("Google Chrome");
@@ -37,22 +40,21 @@ struct ChromeMatcher: AppMatcher {
           const result = [];
           for (const wd of perWindow) {
             if (!wd) continue;
-            const uniqueNonBL = wd.urls.find(u => urlCounts[u] === 1 && !isBlacklisted(u));
-            const anyUnique = wd.urls.find(u => urlCounts[u] === 1);
-            const anyNonBL = wd.urls.find(u => !isBlacklisted(u));
-            const unique = uniqueNonBL || anyUnique || anyNonBL || wd.urls[0] || '';
-            result.push([wd.id, unique]);
+            const unique = wd.urls.filter(u => urlCounts[u] === 1);
+            const nonBL = unique.filter(u => !isBlacklisted(u));
+            result.push([wd.id, nonBL.length ? nonBL : unique]);
           }
           JSON.stringify(result);
         } catch(e) { '[]'; }
         """
         guard let arr = runJXA(script) as? [Any] else { return [:] }
-        var out: [Int: String] = [:]
+        var out: [Int: [String]] = [:]
         for item in arr {
             guard let pair = item as? [Any], pair.count >= 2,
                   let id = anyToInt(pair[0]),
-                  let url = pair[1] as? String, !url.isEmpty else { continue }
-            out[id] = url
+                  let urls = pair[1] as? [String] else { continue }
+            let candidates = urls.filter { !$0.isEmpty }
+            if !candidates.isEmpty { out[id] = candidates }
         }
         return out
     }
